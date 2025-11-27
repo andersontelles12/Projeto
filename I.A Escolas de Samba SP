@@ -1,0 +1,491 @@
+# ======================================================
+# Sistema integrado - Colab (Drive, JSON+CSV, abas, upload, IA-digitação, Mostrar mais)
+# ======================================================
+!pip install mwparserfromhell requests --quiet
+
+import json, time, threading, re, html, random, os
+import pandas as pd
+from pathlib import Path
+from IPython.display import display, HTML, clear_output, Image, Javascript
+import ipywidgets as widgets
+from ipywidgets import VBox, HBox, Layout, Tab, Button
+from google.colab import drive
+
+# ---------------- MONTAR DRIVE ----------------
+drive.mount('/content/drive', force_remount=True)
+
+# ---------------- CONFIGURAÇÃO DE PASTAS/ARQUIVOS ----------------
+BASE_DRIVE_DIR = Path("/content/drive/MyDrive/banco_escolas")
+BASE_DRIVE_DIR.mkdir(parents=True, exist_ok=True)
+JSON_FILE = BASE_DRIVE_DIR / "escolas_samba_sp.json"
+CSV_FILE  = BASE_DRIVE_DIR / "carnaval_sp_todas_escolas.csv"
+BRASOES_DIR = BASE_DRIVE_DIR / "brasoes"
+BRASOES_DIR.mkdir(parents=True, exist_ok=True)
+
+# ---------------- LISTAS E CORES (mantidas) ----------------
+escolas_por_grupo = {
+    'Grupo Especial': ["Mocidade Unida da Mooca","Colorado do Brás","Dragões da Real","Acadêmicos do Tatuapé",
+                       "Rosas de Ouro","Vai-Vai","Barroca Zona Sul","Império de Casa Verde","Águia de Ouro",
+                       "Mocidade Alegre","Gaviões da Fiel","Estrela do Terceiro Milênio","Tom Maior","Camisa Verde e Branco"],
+    'Acesso 1': ["Camisa 12","Unidos de Vila Maria","Acadêmicos do Tucuruvi","Mancha Verde",
+                 "Nenê de Vila Matilde","Pérola Negra","Dom Bosco de Itaquera","Independente Tricolor"],
+    'Acesso 2': ["Amizade Zona Leste","Imperatriz da Paulicéia","Torcida Jovem","X-9 Paulistana",
+                 "Unidos de São Lucas","Unidos do Peruche","Morro da Casa Verde","Imperador do Ipiranga",
+                 "Uirapuru da Mooca","Primeira da Cidade Líder"],
+    'Especial de Bairros': ["Combinados de Sapopemba","Unidos de São Miguel","Saudosa Maloca","Brinco da Marquesa",
+                             "Leandro de Itaquera","Penha","Raízes do Samba","Lavapés","Acadêmicos de São Jorge",
+                             "Unidos de Santa Bárbara","Unidos do Vale Encantado","Filhos da Santa"],
+    'Acesso de Bairros 1': ["Flor de Vila Dalila","União Independente da Zona Sul","União Imperial","Mocidade Robruense",
+                             "Tradição Albertinense","Unidos de Guaianases","Cacique do Parque","União da Vila Albertina",
+                             "Império Lapeano","Império Real","Isso Memo","Prova de Fogo"],
+    'Acesso de Bairros 2': ["Acadêmicos do Ipiranga","Acadêmicos do Butantã","Passo de Ouro","Jóia da Coroa",
+                             "Príncipe Negro","Imperial da Vila Penteado","Torcida Uniformizada do Palmeiras",
+                             "Zumbi Zaire","Os Bambas","Flor de Liz","Oba Oba"],
+    'Acesso de Bairros 3': ["Unidos do Jardim Primavera","Dragões de Vila Alpina","Explosão da Zona Norte",
+                             "Só Vou se Você For","Mocidade Amigos do Graja","Estação Invernada","Iracema Meu Grande Amor",
+                             "Estrela Cadente","Acadêmicos do Campo Limpo","Unidos do Jaçanã","Império do Samba COHAB II",
+                             "Cabeções de Vila Prudente","Leões Zona Oeste","Em Cima da Hora Paulistana"],
+    'Blocos de Fantasia': ["Pavilhão 9","Caprichosos da Zona Sul","Império do Morro","Unidos do Abaeté","Garotos da Vila Santa Maria",
+                           "Chorões da Tia Gê","Unidos do Palmares","Inajar de Souza","Imperatriz do Jaraguá",
+                           "União da Trindade","Unidos do Pé Grande","Não Empurra Que É Pior","Unidos do Guaraú",
+                           "Mocidade Amazonense","Mocidade Independente da Zona Leste","Vovó Bolão","Caprichosos do Piqueri","Kacike da Vila"]
+}
+
+cores_grupo = {
+    'Grupo Especial': '#1F618D',
+    'Acesso 1': '#2874A6',
+    'Acesso 2': '#2E86C1',
+    'Especial de Bairros': '#1ABC9C',
+    'Acesso de Bairros 1': '#16A085',
+    'Acesso de Bairros 2': '#27AE60',
+    'Acesso de Bairros 3': '#2ECC71',
+    'Blocos de Fantasia': '#F39C12'
+}
+
+# ---------------- COLUNAS PADRÃO ----------------
+COLUMNS = ['nome','grupo','sede','fundacao','presidente','mestre_sala',
+           'porta_bandeira','mestre_de_bateria','escola_madrinha','brasao','enredo_2026']
+
+# ---------------- TYPING / PREVIEW ----------------
+TYPING_DELAY_RANGE = (0.28, 0.33)   # very slow (you chose option 3)
+MAX_PREVIEW = 600                   # preview chars before "Mostrar mais"
+
+# ---------------- LOAD / SAVE ----------------
+def load_table():
+    """Load DataFrame: prefer JSON (master), else CSV, else create base from escolas_por_grupo."""
+    if JSON_FILE.exists():
+        try:
+            data = pd.read_json(JSON_FILE, dtype=False)
+            # ensure columns
+            for c in COLUMNS:
+                if c not in data.columns:
+                    data[c] = ""
+            return data[COLUMNS].fillna("")
+        except Exception:
+            pass
+    if CSV_FILE.exists():
+        try:
+            data = pd.read_csv(CSV_FILE, dtype=str).fillna("")
+            for c in COLUMNS:
+                if c not in data.columns:
+                    data[c] = ""
+            return data[COLUMNS].fillna("")
+        except Exception:
+            pass
+    # build default table
+    rows = []
+    for grupo, lista in escolas_por_grupo.items():
+        for nome in lista:
+            rows.append({col:"" for col in COLUMNS})
+            rows[-1]['nome'] = nome
+            rows[-1]['grupo'] = grupo
+    return pd.DataFrame(rows, columns=COLUMNS).fillna("")
+
+def save_table(df):
+    try:
+        df.to_csv(CSV_FILE, index=False, encoding='utf-8-sig')
+        df.to_json(JSON_FILE, orient='records', force_ascii=False, indent=2)
+    except Exception as e:
+        with out:
+            clear_output()
+            display(HTML(f"<span style='color:red;'>Erro ao salvar: {html.escape(str(e))}</span>"))
+
+# load at start
+df = load_table()
+
+# ---------------- WIDGETS ----------------
+nome_w = widgets.Text(description='Escola:')
+grupo_sel = widgets.Dropdown(options=['-- Escolha um grupo --'] + list(escolas_por_grupo.keys()), description='Grupo:')
+sede_w = widgets.Text(description='Sede:')
+fundacao_w = widgets.Text(description='Fundação:')
+presidente_w = widgets.Text(description='Presidente:')
+mestre_sala_w = widgets.Text(description='Mestre-Sala:')
+porta_bandeira_w = widgets.Text(description='Porta-Bandeira:')
+mestre_bateria_w = widgets.Text(description='Mestre de Bateria:')
+escola_madrinha_w = widgets.Text(description='Escola-Madrinha:')
+enredo_w = widgets.Textarea(description='Enredo:', layout=Layout(width='100%', height='140px'))
+brasao_w = widgets.Text(description='Brasão (caminho ou URL):')
+
+salvar_btn = widgets.Button(description='💾 Salvar', button_style='success')
+proxima_btn = widgets.Button(description='➡ Próxima', button_style='info')
+upload_brasao = widgets.FileUpload(accept='image/*', multiple=False)
+pesquisar_btn = widgets.Button(description='🔎 Pesquisar (com animação)', button_style='primary')
+
+buscar_text = widgets.Text(placeholder='Pesquisar por palavra-chave no enredo...', layout=Layout(width='60%'))
+buscar_btn = widgets.Button(description='🔎 Buscar Enredo', button_style='primary')
+export_btn = widgets.Button(description='📥 Exportar CSV (baixar)', button_style='info')
+dashboard_btn = widgets.Button(description='📊 Mostrar relatório', button_style='warning')
+
+out = widgets.Output(layout=Layout(border='2px solid #555', padding='10px', height='420px', overflow_y='auto'))
+ia_card_output = widgets.Output(layout=Layout(border='1px solid #CCC', padding='8px', height='360px', overflow_y='auto'))
+
+# ---------------- HELPERS ----------------
+def scroll_out_bottom():
+    display(Javascript('var out=document.querySelector("div.output_scroll"); if(out){out.scrollTop=out.scrollHeight;}'))
+
+def _strip_html_tags(html_text):
+    s = re.sub(r'(?i)<br\s*/?>', '\n', html_text)
+    s = re.sub(r'<[^>]+>', '', s)
+    return s
+
+# ---------------- ABAS ----------------
+abas = Tab()
+def atualizar_abas():
+    children = []
+    titles = []
+    for grupo in escolas_por_grupo.keys():
+        lista = df[df['grupo']==grupo]['nome'].tolist()
+        items = []
+        if lista:
+            for nome in sorted(lista):
+                btn = widgets.Button(description=nome, layout=Layout(width='100%'))
+                def _on_click(b, nome=nome):
+                    nome_w.value = nome
+                    preencher_campos(nome)
+                btn.on_click(_on_click)
+                items.append(btn)
+        else:
+            items.append(widgets.Label("Nenhuma escola cadastrada neste grupo."))
+        box = VBox([widgets.Label(f"Escolas cadastradas: {len(lista)}")] + items)
+        children.append(box)
+        titles.append(grupo)
+    abas.children = children
+    for i, t in enumerate(titles):
+        abas.set_title(i, t)
+
+atualizar_abas()
+
+# ---------------- PREENCHE/EXIBE TODOS DADOS ----------------
+def preencher_campos(nome):
+    nome = nome.strip()
+    if not nome:
+        grupo_sel.value = '-- Escolha um grupo --'
+        sede_w.value = fundacao_w.value = presidente_w.value = ""
+        mestre_sala_w.value = porta_bandeira_w.value = mestre_bateria_w.value = ""
+        escola_madrinha_w.value = enredo_w.value = brasao_w.value = ""
+        with out:
+            clear_output()
+            print("Digite ou selecione uma escola.")
+        return
+
+    match = df[df['nome'].str.strip().str.lower() == nome.lower()]
+    if match.empty:
+        grupo_sel.value = '-- Escolha um grupo --'
+        sede_w.value = fundacao_w.value = presidente_w.value = ""
+        mestre_sala_w.value = porta_bandeira_w.value = mestre_bateria_w.value = ""
+        escola_madrinha_w.value = enredo_w.value = brasao_w.value = ""
+        with out:
+            clear_output()
+            display(HTML(f"<span style='color:darkred;'>Escola '<b>{html.escape(nome)}</b>' não encontrada. Preencha e salve.</span>"))
+        return
+
+    row = match.iloc[0]
+    grupo_sel.value = row['grupo'] if row['grupo'] in escolas_por_grupo else '-- Escolha um grupo --'
+    sede_w.value = row.get('sede','') or ""
+    fundacao_w.value = row.get('fundacao','') or ""
+    presidente_w.value = row.get('presidente','') or ""
+    mestre_sala_w.value = row.get('mestre_sala','') or ""
+    porta_bandeira_w.value = row.get('porta_bandeira','') or ""
+    mestre_bateria_w.value = row.get('mestre_de_bateria','') or ""
+    escola_madrinha_w.value = row.get('escola_madrinha','') or ""
+    enredo_w.value = row.get('enredo_2026','') or ""
+    brasao_w.value = row.get('brasao','') or ""
+    with out:
+        clear_output()
+        display(HTML(f"<b>Preenchido: {html.escape(row['nome'])} — {html.escape(row['grupo'])}</b>"))
+        html_all = f"""
+        <div style='padding:6px; border-left:4px solid #ccc;'>
+          <h3 style='margin:4px 0'>{html.escape(row['nome'])}</h3>
+          <b>Grupo:</b> {html.escape(row['grupo'])}<br>
+          <b>Sede:</b> {html.escape(row.get('sede',''))}<br>
+          <b>Fundação:</b> {html.escape(row.get('fundacao',''))}<br>
+          <b>Presidente:</b> {html.escape(row.get('presidente',''))}<br>
+          <b>Mestre-Sala:</b> {html.escape(row.get('mestre_sala',''))}<br>
+          <b>Porta-Bandeira:</b> {html.escape(row.get('porta_bandeira',''))}<br>
+          <b>Mestre de Bateria:</b> {html.escape(row.get('mestre_de_bateria',''))}<br>
+          <b>Escola-Madrinha:</b> {html.escape(row.get('escola_madrinha',''))}<br><br>
+          <b>Enredo (completo):</b><br><div style='white-space:pre-wrap'>{html.escape(row.get('enredo_2026',''))}</div>
+        </div>
+        """
+        display(HTML(html_all))
+        if row.get('brasao',''):
+            try:
+                display(Image(filename=row['brasao'], width=180))
+            except Exception:
+                display(HTML(f"<i>Não foi possível exibir o brasão: {html.escape(row.get('brasao',''))}</i>"))
+
+# ---------------- SALVAR / PRÓXIMA / UPLOAD ----------------
+def salvar_escola(b):
+    nome = nome_w.value.strip()
+    if not nome:
+        with out:
+            clear_output()
+            display(HTML("<span style='color:darkred;'>Digite o nome da escola antes de salvar.</span>"))
+        return
+    grupo_val = grupo_sel.value if grupo_sel.value in escolas_por_grupo else 'Desconhecido'
+
+    global df
+    match_idx = df.index[df['nome'].str.strip().str.lower() == nome.lower()].tolist()
+    if not match_idx:
+        new_row = {
+            'nome': nome,
+            'grupo': grupo_val,
+            'sede': sede_w.value,
+            'fundacao': fundacao_w.value,
+            'presidente': presidente_w.value,
+            'mestre_sala': mestre_sala_w.value,
+            'porta_bandeira': porta_bandeira_w.value,
+            'mestre_de_bateria': mestre_bateria_w.value,
+            'escola_madrinha': escola_madrinha_w.value,
+            'brasao': brasao_w.value,
+            'enredo_2026': enredo_w.value
+        }
+        df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
+    else:
+        idx = match_idx[0]
+        df.at[idx,'grupo'] = grupo_val
+        df.at[idx,'sede'] = sede_w.value
+        df.at[idx,'fundacao'] = fundacao_w.value
+        df.at[idx,'presidente'] = presidente_w.value
+        df.at[idx,'mestre_sala'] = mestre_sala_w.value
+        df.at[idx,'porta_bandeira'] = porta_bandeira_w.value
+        df.at[idx,'mestre_de_bateria'] = mestre_bateria_w.value
+        df.at[idx,'escola_madrinha'] = escola_madrinha_w.value
+        df.at[idx,'brasao'] = brasao_w.value
+        df.at[idx,'enredo_2026'] = enredo_w.value
+
+    save_table(df)
+    atualizar_abas()
+    with out:
+        clear_output()
+        display(HTML(f"<span style='color:green;'>✅ Escola '<b>{html.escape(nome)}</b>' salva com sucesso no grupo <b>{html.escape(grupo_val)}</b>!</span>"))
+    preencher_campos(nome)
+    scroll_out_bottom()
+
+def proxima_escola(b):
+    nome_w.value = ""
+    preencher_campos("")
+
+def upload_brasao_callback(change):
+    if not upload_brasao.value:
+        return
+    entry = next(iter(upload_brasao.value.values()))
+    filename = entry.get('metadata',{}).get('name') or entry.get('name') or list(upload_brasao.value.keys())[0]
+    safe_name = filename.replace(" ", "_")
+    destino = BRASOES_DIR / safe_name
+    with open(destino, 'wb') as f:
+        f.write(entry.get('content'))
+    brasao_w.value = str(destino)
+    with out:
+        display(HTML(f"<b>Brasão carregado:</b> {html.escape(safe_name)}"))
+        try:
+            display(Image(filename=destino, width=170))
+        except Exception:
+            display(HTML("<i>Não foi possível exibir o brasão salvo.</i>"))
+    # clear upload widget state
+    try:
+        upload_brasao.value.clear()
+        upload_brasao._counter = 0
+    except Exception:
+        pass
+
+# ---------------- ANIMAÇÃO E SHOW-MORE ----------------
+def _anim_dots(stop_event):
+    states = ["IA digitando", "IA digitando.", "IA digitando..", "IA digitando..."]
+    i = 0
+    while not stop_event.is_set():
+        with ia_card_output:
+            clear_output(wait=True)
+            display(HTML(f"<div style='font-style:italic;color:#666'>{states[i % len(states)]}</div>"))
+        time.sleep(0.45)
+        i += 1
+
+def _render_full_card_in_ia(full_html):
+    with ia_card_output:
+        clear_output(wait=True)
+        display(HTML(full_html))
+
+def _type_into_card_with_showmore(full_html, color, enredo_full):
+    # plain text preview for typing
+    plain = _strip_html_tags(full_html)
+    preview_plain = plain[:MAX_PREVIEW] + ("..." if len(plain) > MAX_PREVIEW else "")
+    displayed = ""
+    # show empty card immediately
+    with ia_card_output:
+        clear_output()
+        display(HTML(f"<div style='box-shadow:0 8px 24px rgba(0,0,0,0.08); border:2px solid {color}; padding:12px; border-radius:10px; background:#fff; min-height:180px'><pre id='typing' style='white-space:pre-wrap;font-family:monospace;color:#222'></pre></div>"))
+    # typing slow
+    for ch in preview_plain:
+        displayed += ch
+        with ia_card_output:
+            clear_output(wait=True)
+            display(HTML(f"<div style='box-shadow:0 8px 24px rgba(0,0,0,0.08); border:2px solid {color}; padding:12px; border-radius:10px; background:#fff; min-height:180px'><pre style='white-space:pre-wrap;font-family:monospace;color:#222'>{html.escape(displayed)}</pre></div>"))
+        time.sleep(random.uniform(*TYPING_DELAY_RANGE))
+    # if short enredo -> render full_html
+    if len(enredo_full) <= MAX_PREVIEW:
+        with ia_card_output:
+            clear_output(wait=True)
+            display(HTML(full_html))
+        return
+    # else build preview_html and button
+    preview_enredo_html = html.escape(enredo_full[:MAX_PREVIEW]) + "..."
+    preview_html = re.sub(
+        r"(<b>Enredo:</b><br><div style='white-space:pre-wrap'>)(.*?)(</div>)",
+        r"\1" + preview_enredo_html + r"\3",
+        full_html,
+        flags=re.DOTALL
+    )
+    with ia_card_output:
+        clear_output(wait=True)
+        btn = widgets.Button(description='Mostrar mais ▼', button_style='info', layout=Layout(width='150px'))
+        display(HTML(preview_html))
+        display(btn)
+    def _on_click_show_more(b):
+        _render_full_card_in_ia(full_html)
+    btn.on_click(_on_click_show_more)
+
+def pesquisar_com_animacao(b):
+    nome = nome_w.value.strip()
+    if not nome:
+        with out:
+            clear_output()
+            display(HTML("<span style='color:darkred;'>Digite o nome da escola antes de pesquisar.</span>"))
+        return
+    stop_event = threading.Event()
+    t = threading.Thread(target=_anim_dots, args=(stop_event,), daemon=True)
+    t.start()
+    time.sleep(1.4)  # consulting pause
+    stop_event.set()
+    t.join()
+    match = df[df['nome'].str.strip().str.lower() == nome.lower()]
+    if match.empty:
+        color = "#777"
+        card_html = f"<div style='box-shadow:0 8px 24px rgba(0,0,0,0.06); border:2px solid {color}; padding:12px; border-radius:10px; background:#fff;'><h3 style='color:{color};margin:0'>Escola não encontrada</h3><div>Você pode cadastrar preenchendo o formulário e clicando em <b>Salvar</b>.</div></div>"
+        _type_into_card_with_showmore(card_html, color, "")
+        return
+    row = match.iloc[0]
+    color = cores_grupo.get(row['grupo'], '#777')
+    enredo_full = row.get('enredo_2026','') or ""
+    brasao_html = ""
+    if row.get('brasao',''):
+        brasao_html = f"<div style='margin-top:8px'><b>Brasão:</b><br><img src='{row['brasao']}' width='160' style='border:1px solid #ddd;border-radius:6px'></div>"
+    full_card_html = f"""
+    <div style='box-shadow:0 8px 24px rgba(0,0,0,0.06); border:2px solid {color}; padding:12px; border-radius:10px; background:#fff; color:#111'>
+      <h2 style='color:{color}; margin:0 0 6px 0'>{html.escape(row['nome'])}</h2>
+      <b>Grupo:</b> {html.escape(row['grupo'])}<br>
+      <b>Sede:</b> {html.escape(row.get('sede',''))} &nbsp; <b>Fundação:</b> {html.escape(row.get('fundacao',''))}<br>
+      <b>Presidente:</b> {html.escape(row.get('presidente',''))}<br>
+      <b>Mestre-Sala:</b> {html.escape(row.get('mestre_sala',''))} &nbsp; <b>Porta-Bandeira:</b> {html.escape(row.get('porta_bandeira',''))}<br>
+      <b>Mestre de Bateria:</b> {html.escape(row.get('mestre_de_bateria',''))}<br>
+      <b>Escola-Madrinha:</b> {html.escape(row.get('escola_madrinha',''))}<br><br>
+      <b>Enredo:</b><br><div style='white-space:pre-wrap'>{html.escape(enredo_full)}</div>
+      {brasao_html}
+    </div>
+    """
+    _type_into_card_with_showmore(full_card_html, color, enredo_full)
+
+# ---------------- BUSCA ENREDO / EXPORT / DASHBOARD ----------------
+def buscar_enredo(b):
+    termo = buscar_text.value.strip().lower()
+    if not termo:
+        with out:
+            clear_output()
+            print("Digite uma palavra-chave para buscar no enredo.")
+        return
+    resultados = df[df['enredo_2026'].str.lower().str.contains(termo, na=False)]
+    with out:
+        clear_output()
+        if resultados.empty:
+            display(HTML(f"<i>Nenhum enredo contém '{html.escape(termo)}'.</i>"))
+            return
+        display(HTML(f"<b>Resultados ({len(resultados)}):</b>"))
+        for _, row in resultados.iterrows():
+            display(HTML(f"<hr><h4>{html.escape(row['nome'])} — {html.escape(row['grupo'])}</h4><pre style='white-space:pre-wrap'>{html.escape(row['enredo_2026'][:800])}</pre>"))
+    scroll_out_bottom()
+
+def export_csv(b):
+    save_table(df)
+    from google.colab import files
+    files.download(str(CSV_FILE))
+
+def mostrar_relatorio(b):
+    total = len(df)
+    por_grupo = df['grupo'].value_counts().to_dict()
+    mestre_sala_count = df[df['mestre_sala'].str.strip()!=""].shape[0]
+    porta_bandeira_count = df[df['porta_bandeira'].str.strip()!=""].shape[0]
+    enredo_count = df[df['enredo_2026'].str.strip()!=""].shape[0]
+    brasao_count = df[df['brasao'].str.strip()!=""].shape[0]
+    escola_madrinha_count = df[df['escola_madrinha'].str.strip()!=""].shape[0]
+    with out:
+        clear_output()
+        display(HTML(f"""
+        <div style="padding:8px">
+        <b>📊 Relatório Rápido</b><br>
+        Total de escolas: <b>{total}</b><br>
+        <b>Por grupo:</b><br>
+        {'<br>'.join([f"{html.escape(g)}: {c}" for g,c in por_grupo.items()])}<br><br>
+        🕺 Mestre-Sala preenchidos: {mestre_sala_count}<br>
+        🚩 Porta-Bandeira preenchidos: {porta_bandeira_count}<br>
+        📖 Enredo preenchidos: {enredo_count}<br>
+        🖼️ Brasões carregados: {brasao_count}<br>
+        🎓 Escola-Madrinha preenchida: {escola_madrinha_count}<br>
+        </div>
+        """))
+
+# ---------------- OBSERVERS / LIGAÇÃO ----------------
+# avoid auto triggers on typing
+nome_w.observe(lambda change: None, names='value')
+salvar_btn.on_click(salvar_escola)
+proxima_btn.on_click(proxima_escola)
+upload_brasao.observe(upload_brasao_callback, names='value')
+pesquisar_btn.on_click(pesquisar_com_animacao)
+buscar_btn.on_click(buscar_enredo)
+export_btn.on_click(export_csv)
+dashboard_btn.on_click(mostrar_relatorio)
+
+# ---------------- MONTAR UI ----------------
+left_column = VBox([abas, widgets.HTML("<i>Selecione uma escola (botão) ou digite o nome acima e clique em Pesquisar.</i>")])
+form = VBox([
+    HBox([nome_w, grupo_sel, pesquisar_btn]),
+    HBox([sede_w, fundacao_w, presidente_w]),
+    HBox([mestre_sala_w, porta_bandeira_w, mestre_bateria_w]),
+    escola_madrinha_w,
+    enredo_w,
+    brasao_w,
+    upload_brasao,
+    HBox([salvar_btn, proxima_btn]),
+    HBox([buscar_text, buscar_btn, export_btn, dashboard_btn])
+])
+
+ui = HBox([left_column, VBox([ia_card_output, form])], layout=Layout(width='100%'))
+display(ui, out)
+
+with out:
+    clear_output()
+    print("Integração concluída — interface pronta.")
+    print(f"Dados persistidos em: {BASE_DRIVE_DIR}")
+    print(f"JSON: {JSON_FILE.name} | CSV: {CSV_FILE.name} | Brasões: {BRASOES_DIR.name}")
+
+# ======================================================
+# FIM - Sistema integrado
+# ======================================================
